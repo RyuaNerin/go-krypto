@@ -3,7 +3,7 @@
 // versions:
 // 	clang   18.1.3 (1ubuntu1)
 // 	objdump 2.42
-// flags: -ffunction-sections -fno-asynchronous-unwind-tables -fno-exceptions -fno-rtti -mno-red-zone -fno-builtin -mllvm -inline-threshold=1000 -fno-stack-protector -fno-jump-tables -fomit-frame-pointer -funroll-loops -O3
+// flags: -ffunction-sections -fno-asynchronous-unwind-tables -fno-exceptions -fno-rtti -mno-red-zone -fno-builtin -mllvm -inline-threshold=1000 -fno-stack-protector -fno-jump-tables -fomit-frame-pointer -funroll-loops -ffixed-x18 -ffixed-x28 -O3
 // source: src/lea_neon.c
 
 TEXT ·__lea_encrypt_4block(SB), $0-32
