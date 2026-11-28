@@ -125,6 +125,51 @@ jobs:
             ${{ runner.temp }}/gotest-noasm.log
           if-no-files-found: error
 
+  avx512-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version:
+          - '1.25'
+          - '1.26'
+          - '1.27'
+
+    runs-on: [ "self-hosted", "linux", "X64" ]
+    name: AVX512 Test - Go ${{ matrix.go-version }} on Linux x64
+    env:
+      GOOS: linux
+      GOARCH: amd64
+      GOFLAGS: ''
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: go.sum
+
+      - name: Set up gotestfmt
+        run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
+
+      - name: Require AVX512 CPU support
+        run: go run ./internal/cmd/check-avx512
+
+      - name: Test AVX512
+        id: test
+        run: |
+          set -euo pipefail
+          go test -json -v -count=1 -run AVX512 ./lea ./lsh256 ./lsh512 2>&1 | tee "$RUNNER_TEMP/gotest-avx512.log" | gotestfmt
+
+      - name: Upload AVX512 test log
+        uses: actions/upload-artifact@v7
+        if: always() && steps.test.outcome != 'skipped'
+        with:
+          name: test-log-avx512-linux-x64-go${{ matrix.go-version }}
+          path: ${{ runner.temp }}/gotest-avx512.log
+          if-no-files-found: error
+
   cross-arch-test:
     needs: lint-and-test
     strategy:
