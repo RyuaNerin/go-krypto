@@ -35,7 +35,7 @@ exec "$@"
 MOCK
 chmod +x "$test_dir/mock/docker" "$test_dir/mock/gotestfmt" "$test_dir/mock/timeout"
 
-for timeout_setting in default 3h; do
+for timeout_setting in default 1h; do
   for expected in 0 42 124; do
     case_dir="$test_dir/case-$timeout_setting-$expected"
     mkdir -p "$case_dir"
@@ -71,7 +71,7 @@ for timeout_setting in default 3h; do
     fi
     expected_timeout="$timeout_setting"
     if [[ "$timeout_setting" == default ]]; then
-      expected_timeout=2h
+      expected_timeout=30m
     fi
     if [[ "$(wc -l < "$case_dir/timeout.log")" -ne "$expected_runs" ]] ||
        [[ "$(sort -u "$case_dir/timeout.log")" != "$expected_timeout" ]]; then

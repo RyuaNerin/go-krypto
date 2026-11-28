@@ -47,8 +47,8 @@ need_cmd tee
 
 DOCKER_PLATFORM="$1"
 DOCKER_IMAGE="$2"
-# Include emulated builds in the outer budget; each test package still has 3h.
-QEMU_TIMEOUT="${QEMU_TIMEOUT:-3h}"
+# Include emulated builds in the timeout budget.
+QEMU_TIMEOUT="${QEMU_TIMEOUT:-30m}"
 
 ensure_gotestfmt
 
@@ -107,7 +107,7 @@ git config --global --add safe.directory /src || true
 echo "===== GO BUILD ====="
 go build -v ./...
 echo "===== GO TEST ====="
-go test ${GO_TEST_OPTS} -json -timeout 1h ./...
+go test ${GO_TEST_OPTS} -json -timeout 30m ./...
 EOS
   )
 

@@ -34,8 +34,9 @@ defaults:
     shell: bash
 
 jobs:
-  lint-and-test:
+  basic-native-test:
     strategy:
+      fail-fast: false
       matrix:
         go-version:
           - '1.25'
@@ -51,6 +52,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     name: Lint and Test - Go ${{ matrix.go-version }} on ${{ matrix.os }}
 
+    outputs:
+      avx512-linux: ${{ steps.cpu.outputs.linux }}
+      avx512-windows: ${{ steps.cpu.outputs.windows }}
+
     steps:
       - uses: actions/checkout@v7
 
@@ -62,6 +67,13 @@ jobs:
 
       - name: Set up gotestfmt
         run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
+
+      - name: Check amd64 CPU support
+        id: cpu
+        if: runner.arch == 'X64' && (runner.os == 'Linux' || runner.os == 'Windows')
+        run: |
+          set -euo pipefail
+          go run ./internal/cmd/check-amd64-cpu -github-output | tee -a "$GITHUB_OUTPUT"
 
 #     - name: golangci-lint
 #       uses: golangci/golangci-lint-action@v9
@@ -82,8 +94,8 @@ jobs:
         id: test
         run: |
           set -euo pipefail
-          go test -json -v             ./... 2>&1 | tee "${{ runner.temp }}/gotest.log"       | gotestfmt
-          go test -json -v -tags noasm ./... 2>&1 | tee "${{ runner.temp }}/gotest-noasm.log" | gotestfmt
+          go test -json -v -count=1             ./... 2>&1 | tee "${{ runner.temp }}/gotest.log"       | gotestfmt
+          go test -json -v -count=1 -tags noasm ./... 2>&1 | tee "${{ runner.temp }}/gotest-noasm.log" | gotestfmt
 
       - name: Test QEMU failure propagation
         if: runner.os == 'Linux'
@@ -125,7 +137,9 @@ jobs:
             ${{ runner.temp }}/gotest-noasm.log
           if-no-files-found: error
 
-  avx512-test:
+  additional-arch-test:
+    if: github.event_name != 'pull_request'
+    needs: basic-native-test
     strategy:
       fail-fast: false
       matrix:
@@ -133,11 +147,101 @@ jobs:
           - '1.25'
           - '1.26'
           - '1.27'
+        target:
+          - { os: linux,   arch: '386', runner: ubuntu-latest }
+          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v6, image: arm32v6/golang }
+          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v7, image: arm32v7/golang }
+          - { os: windows, arch: '386', runner: windows-latest }
 
-    runs-on: [ "self-hosted", "linux", "X64" ]
-    name: AVX512 Test - Go ${{ matrix.go-version }} on Linux x64
+    runs-on: ${{ matrix.target.runner }}
+    name: Cross-arch Test - Go ${{ matrix.go-version }} on ${{ matrix.target.platform || format('{0}/{1}', matrix.target.os, matrix.target.arch) }}
     env:
-      GOOS: linux
+      GOFLAGS: ''
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: go.sum
+
+      - name: Set up gotestfmt
+        run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
+
+      - name: Test 386 without QEMU
+        id: test
+        if: >-
+          ${{ (matrix.target.os == 'linux' || matrix.target.os == 'windows') &&
+              matrix.target.arch == '386' }}
+        env:
+          GOOS: ${{ matrix.target.os }}
+          GOARCH: ${{ matrix.target.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          go test -json -v -count=1             ./... 2>&1 | tee "$RUNNER_TEMP/gotest.log"       | gotestfmt
+          go test -json -v -count=1 -tags noasm ./... 2>&1 | tee "$RUNNER_TEMP/gotest-noasm.log" | gotestfmt
+
+      - name: Test with QEMU
+        id: qemu
+        if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
+        run: |
+          cd bin/
+          bash ./docker-qemu.sh "${{ matrix.target.platform }}" "${{ matrix.target.image }}:${{ matrix.go-version }}-alpine"
+
+      - name: Upload test log
+        uses: actions/upload-artifact@v7
+        if: always() && steps.test.outcome != 'skipped'
+        with:
+          name: additional-arch-test-log-${{ matrix.target.os }}-${{ matrix.target.arch }}-go${{ matrix.go-version }}
+          path: |
+            ${{ runner.temp }}/gotest.log
+            ${{ runner.temp }}/gotest-noasm.log
+          if-no-files-found: error
+
+      - name: Upload QEMU test log
+        uses: actions/upload-artifact@v7
+        if: always() && steps.qemu.outcome != 'skipped'
+        with:
+          name: qemu-test-log-${{ strategy.job-index }}-go${{ matrix.go-version }}
+          path: |
+            bin/log/
+            bin/out/
+            bin/qemu.csv
+          if-no-files-found: warn
+
+  full-amd64-test:
+    needs: basic-native-test
+    if: >-
+      ${{ github.event_name != 'pull_request' && !cancelled() &&
+          (needs.basic-native-test.outputs.avx512-linux == 'true' ||
+           needs.basic-native-test.outputs.avx512-windows == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version:
+          - '1.25'
+          - '1.26'
+          - '1.27'
+        os: >-
+          ${{ fromJSON(
+            needs.basic-native-test.outputs.avx512-linux == 'true' &&
+            needs.basic-native-test.outputs.avx512-windows == 'true' && '["Linux", "Windows"]' ||
+            needs.basic-native-test.outputs.avx512-linux == 'true' && '["Linux"]' || '["Windows"]'
+          ) }}
+
+    runs-on: [ "self-hosted", "${{ matrix.os }}", "X64" ]
+    name: Full amd64 Test (AVX512) - Go ${{ matrix.go-version }} on ${{ matrix.os }}
+    env:
+      GOOS: ${{ matrix.os == 'Linux' && 'linux' || 'windows' }}
       GOARCH: amd64
       GOFLAGS: ''
 
@@ -153,75 +257,22 @@ jobs:
       - name: Set up gotestfmt
         run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
 
-      - name: Require AVX512 CPU support
-        run: go run ./internal/cmd/check-avx512
+      - name: Require amd64 CPU support
+        run: go run ./internal/cmd/check-amd64-cpu
 
-      - name: Test AVX512
+      - name: Full test with AVX512 support
         id: test
         run: |
           set -euo pipefail
-          go test -json -v -count=1 -run AVX512 ./lea ./lsh256 ./lsh512 2>&1 | tee "$RUNNER_TEMP/gotest-avx512.log" | gotestfmt
+          go test -json -v -count=1             ./... 2>&1 | tee "$RUNNER_TEMP/gotest-avx512.log"       | gotestfmt
+          go test -json -v -count=1 -tags noasm ./... 2>&1 | tee "$RUNNER_TEMP/gotest-avx512-noasm.log" | gotestfmt
 
       - name: Upload AVX512 test log
         uses: actions/upload-artifact@v7
         if: always() && steps.test.outcome != 'skipped'
         with:
-          name: test-log-avx512-linux-x64-go${{ matrix.go-version }}
-          path: ${{ runner.temp }}/gotest-avx512.log
-          if-no-files-found: error
-
-  cross-arch-test:
-    needs: lint-and-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - platform: linux/arm/v6
-          image: arm32v6/golang:1.27-alpine
-        - platform: linux/arm/v6
-          image: arm32v6/golang:1.26-alpine
-        - platform: linux/arm/v6
-          image: arm32v6/golang:1.25-alpine
-        - platform: linux/arm/v7
-          image: arm32v7/golang:1.27-alpine
-        - platform: linux/arm/v7
-          image: arm32v7/golang:1.26-alpine
-        - platform: linux/arm/v7
-          image: arm32v7/golang:1.25-alpine
-        - platform: linux/386
-          image: i386/golang:1.27-alpine
-        - platform: linux/386
-          image: i386/golang:1.26-alpine
-        - platform: linux/386
-          image: i386/golang:1.25-alpine
-
-    runs-on: [ "self-hosted", "linux" ]
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: 1.27
-          # Host Go only installs gotestfmt; cross-arch builds use Docker volumes.
-          cache: false
-
-      - name: Test
-        run: |
-          cd bin/
-          bash ./docker-qemu.sh "${{ matrix.platform }}" "${{ matrix.image }}"
-
-      - name: Upload QEMU test log
-        uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: qemu-test-log-${{ strategy.job-index }}
+          name: test-log-avx512-${{ matrix.os }}-x64-go${{ matrix.go-version }}
           path: |
-            bin/log/
-            bin/out/
-            bin/qemu.csv
-          if-no-files-found: warn
+            ${{ runner.temp }}/gotest-avx512.log
+            ${{ runner.temp }}/gotest-avx512-noasm.log
+          if-no-files-found: error
