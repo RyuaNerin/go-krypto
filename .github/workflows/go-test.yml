@@ -90,31 +90,17 @@ jobs:
         run: |
           go build -v ./...
 
-      - name: Test
-        id: test
+      - name: Vet with tags
         run: |
           set -euo pipefail
-          go test -json -v -count=1             ./... 2>&1 | tee "${{ runner.temp }}/gotest.log"       | gotestfmt
-          go test -json -v -count=1 -tags noasm ./... 2>&1 | tee "${{ runner.temp }}/gotest-noasm.log" | gotestfmt
-
-      - name: Test QEMU failure propagation
-        if: runner.os == 'Linux'
-        run: bash bin/docker-qemu_test.sh
-
-      - name: Race test
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        run: go test -race ./...
-
-      - name: Build
-        run: |
-          go build -v -tags noasm                     ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm.log"
-          go build -v -tags noasm_krypto              ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto.log"
-          go build -v -tags noasm_krypto_lea          ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto_lea.log"
-          go build -v -tags noasm_krypto_lsh256       ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto_lsh256.log"
-          go build -v -tags krypto_enable_lsh256_avx2 ./... 2>&1 | tee "${{ runner.temp }}/gobuild-krypto_enable_lsh256_avx2.log"
-          go build -v -tags noasm_krypto_lsh512       ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto_lsh512.log"
-          go build -v -tags noasm_krypto_kipher       ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto_kipher.log"
-          go build -v -tags noasm_krypto_lea,noasm_krypto_lsh256,noasm_krypto_lsh512,noasm_krypto_kipher ./... 2>&1 | tee "${{ runner.temp }}/gobuild-noasm_krypto_xxx.log"
+          go vet -v -tags noasm                     ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm.log"
+          go vet -v -tags noasm_krypto              ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto.log"
+          go vet -v -tags noasm_krypto_lea          ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto_lea.log"
+          go vet -v -tags noasm_krypto_lsh256       ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto_lsh256.log"
+          go vet -v -tags krypto_enable_lsh256_avx2 ./... 2>&1 | tee "${{ runner.temp }}/govet-krypto_enable_lsh256_avx2.log"
+          go vet -v -tags noasm_krypto_lsh512       ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto_lsh512.log"
+          go vet -v -tags noasm_krypto_kipher       ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto_kipher.log"
+          go vet -v -tags noasm_krypto_lea,noasm_krypto_lsh256,noasm_krypto_lsh512,noasm_krypto_kipher ./... 2>&1 | tee "${{ runner.temp }}/govet-noasm_krypto_xxx.log"
 
       - name: Cross-arch vet
         if: runner.os == 'Linux' && runner.arch == 'X64'
@@ -126,6 +112,17 @@ jobs:
           done
           echo "== GOOS=js GOARCH=wasm"
           GOOS=js GOARCH=wasm go vet ./...
+
+      - name: Test
+        id: test
+        run: |
+          set -euo pipefail
+          go test -json -v -count=1             ./... 2>&1 | tee "${{ runner.temp }}/gotest.log"       | gotestfmt
+          go test -json -v -count=1 -tags noasm ./... 2>&1 | tee "${{ runner.temp }}/gotest-noasm.log" | gotestfmt
+
+      - name: Race test
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: go test -race ./...
 
       - name: Upload test log
         uses: actions/upload-artifact@v7
@@ -161,6 +158,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Test QEMU failure propagation
+        if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
+        run: bash bin/docker-qemu_test.sh
+
       - name: Set up QEMU
         if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
         uses: docker/setup-qemu-action@v4
@@ -175,6 +176,19 @@ jobs:
 
       - name: Set up gotestfmt
         run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
+
+      - name: Build 386 without QEMU
+        if: >-
+          ${{ (matrix.target.os == 'linux' || matrix.target.os == 'windows') &&
+              matrix.target.arch == '386' }}
+        env:
+          GOOS: ${{ matrix.target.os }}
+          GOARCH: ${{ matrix.target.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          go build -v             ./...
+          go build -v -tags noasm ./...
 
       - name: Test 386 without QEMU
         id: test
@@ -259,6 +273,12 @@ jobs:
 
       - name: Require amd64 CPU support
         run: go run ./internal/cmd/check-amd64-cpu
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          go build -v             ./...
+          go build -v -tags noasm ./...
 
       - name: Full test with AVX512 support
         id: test
