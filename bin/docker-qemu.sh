@@ -47,8 +47,8 @@ need_cmd tee
 
 DOCKER_PLATFORM="$1"
 DOCKER_IMAGE="$2"
-# Include emulated builds in the outer budget; each test package still has 1h.
-QEMU_TIMEOUT="${QEMU_TIMEOUT:-2h}"
+# Include emulated builds in the outer budget; each test package still has 3h.
+QEMU_TIMEOUT="${QEMU_TIMEOUT:-3h}"
 
 ensure_gotestfmt
 
