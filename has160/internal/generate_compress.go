@@ -38,6 +38,10 @@ func main() {
 func round(w io.Writer, r int) {
 	fmt.Fprintf(w, "// Round %d\n", r+1)
 
+	for i, g := range xe[r] {
+		fmt.Fprintf(w, "\tx[%d] = x[%d] ^ x[%d] ^ x[%d] ^ x[%d]\n", 16+i, g[0], g[1], g[2], g[3])
+	}
+
 	for j := range 20 {
 		a := (5 - j%5) % 5
 		step(w, r, a, (a+1)%5, (a+2)%5, (a+3)%5, (a+4)%5, j)
@@ -61,6 +65,13 @@ var reg = [5]string{"a", "b", "c", "d", "e"}
 
 var (
 	s1 = [20]int{5, 11, 7, 15, 6, 13, 8, 14, 7, 12, 9, 11, 8, 15, 6, 12, 9, 14, 5, 13}
+
+	xe = [4][4][4]int{
+		{{0, 1, 2, 3}, {4, 5, 6, 7}, {8, 9, 10, 11}, {12, 13, 14, 15}},
+		{{3, 6, 9, 12}, {2, 5, 8, 15}, {1, 4, 11, 14}, {0, 7, 10, 13}},
+		{{5, 7, 12, 14}, {0, 2, 9, 11}, {4, 6, 13, 15}, {1, 3, 8, 10}},
+		{{2, 7, 8, 13}, {3, 4, 9, 14}, {0, 5, 10, 15}, {1, 6, 11, 12}},
+	}
 
 	xt = [4][20]int{
 		{18, 0, 1, 2, 3, 19, 4, 5, 6, 7, 16, 8, 9, 10, 11, 17, 12, 13, 14, 15},
@@ -91,8 +102,9 @@ func (ctx *has160ContextData) stepBlock(block *[BlockSize]byte) {
 		binary.LittleEndian.Uint32(block[52:]),
 		binary.LittleEndian.Uint32(block[56:]),
 		binary.LittleEndian.Uint32(block[60:]),
+	}
 
-		a, b, c, d, e := ctx.h[0], ctx.h[1], ctx.h[2], ctx.h[3], ctx.h[4]`,
+	a, b, c, d, e := ctx.h[0], ctx.h[1], ctx.h[2], ctx.h[3], ctx.h[4]`,
 	)
 
 	for r := range 4 {
@@ -109,5 +121,35 @@ func (ctx *has160ContextData) stepBlock(block *[BlockSize]byte) {
 	ctx.h[3] += d
 	ctx.h[4] += e
 }`,
+	)
+
+	fmt.Fprintln(
+		w,
+		`
+func f1(a, b, c, d, e, x uint32, s int) (he, hb uint32) {
+	he = e + bits.RotateLeft32(a, s) + x + ((b & c) | (^b & d))
+	hb = bits.RotateLeft32(b, 10)
+	return
+}
+
+func f2(a, b, c, d, e, x uint32, s int) (he, hb uint32) {
+	he = e + bits.RotateLeft32(a, s) + x + 0x5a827999 + (b ^ c ^ d)
+	hb = bits.RotateLeft32(b, 17)
+	return
+}
+
+func f3(a, b, c, d, e, x uint32, s int) (he, hb uint32) {
+	he = e + bits.RotateLeft32(a, s) + x + 0x6ed9eba1 + (c ^ (b | ^d))
+	hb = bits.RotateLeft32(b, 25)
+	return
+}
+
+func f4(a, b, c, d, e, x uint32, s int) (he, hb uint32) {
+	he = e + bits.RotateLeft32(a, s) + x + 0x8f1bbcdc + (b ^ c ^ d)
+	hb = bits.RotateLeft32(b, 30)
+	return
+}
+
+`,
 	)
 }
