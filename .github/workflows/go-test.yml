@@ -188,42 +188,12 @@ jobs:
           image: arm32v7/golang:1.26-alpine
         - platform: linux/arm/v7
           image: arm32v7/golang:1.25-alpine
-        - platform: linux/ppc64le
-          image: ppc64le/golang:1.27-alpine
-        - platform: linux/ppc64le
-          image: ppc64le/golang:1.26-alpine
-        - platform: linux/ppc64le
-          image: ppc64le/golang:1.25-alpine
-        - platform: linux/s390x
-          image: s390x/golang:1.27-alpine
-        - platform: linux/s390x
-          image: s390x/golang:1.26-alpine
-        - platform: linux/s390x
-          image: s390x/golang:1.25-alpine
-        # - platform: linux/mips64le
-        #   image: mips64le/golang:1.27-bookworm
-        - platform: linux/mips64le
-          image: mips64le/golang:1.26-bookworm
-        - platform: linux/mips64le
-          image: mips64le/golang:1.25-bookworm
-        - platform: linux/riscv64
-          image: riscv64/golang:1.27-alpine
-        - platform: linux/riscv64
-          image: riscv64/golang:1.26-alpine
-        - platform: linux/riscv64
-          image: riscv64/golang:1.25-alpine
         - platform: linux/386
           image: i386/golang:1.27-alpine
         - platform: linux/386
           image: i386/golang:1.26-alpine
         - platform: linux/386
           image: i386/golang:1.25-alpine
-        - platform: linux/loong64
-          image: ghcr.io/loong64/golang:1.27-alpine
-        - platform: linux/loong64
-          image: ghcr.io/loong64/golang:1.26-alpine
-        - platform: linux/loong64
-          image: ghcr.io/loong64/golang:1.25-alpine
 
     runs-on: [ "self-hosted", "linux" ]
 
