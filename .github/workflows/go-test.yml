@@ -146,8 +146,8 @@ jobs:
           - '1.27'
         target:
           - { os: linux,   arch: '386', runner: ubuntu-latest }
-          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v6, image: arm32v6/golang }
-          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v7, image: arm32v7/golang }
+          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v6 }
+          - { os: linux,   arch: arm, runner: ubuntu-26.04-arm, platform: linux/arm/v7 }
           - { os: windows, arch: '386', runner: windows-latest }
 
     runs-on: ${{ matrix.target.runner }}
@@ -164,15 +164,37 @@ jobs:
 
       - name: Set up QEMU
         if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm
+        run: |
+          if ! command -v qemu-arm >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: ${{ matrix.target.arch != 'arm' }}
           cache-dependency-path: go.sum
+
+      - name: Get ARM cache paths
+        id: arm-cache
+        if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache ARM cross-compilation
+        if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.arm-cache.outputs.build }}
+            ${{ steps.arm-cache.outputs.modules }}
+          key: qemu-${{ runner.os }}-${{ runner.arch }}-${{ steps.arm-cache.outputs.version }}-${{ matrix.target.platform }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            qemu-${{ runner.os }}-${{ runner.arch }}-${{ steps.arm-cache.outputs.version }}-${{ matrix.target.platform }}-
 
       - name: Set up gotestfmt
         run: go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
@@ -209,7 +231,7 @@ jobs:
         if: matrix.target.os == 'linux' && matrix.target.arch == 'arm'
         run: |
           cd bin/
-          bash ./docker-qemu.sh "${{ matrix.target.platform }}" "${{ matrix.target.image }}:${{ matrix.go-version }}-alpine"
+          bash ./docker-qemu.sh "${{ matrix.target.platform }}"
 
       - name: Upload test log
         uses: actions/upload-artifact@v7

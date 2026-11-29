@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo "Usage: $0 <platform> <image>" >&2
+  echo "Usage: $0 <linux/arm/v6|linux/arm/v7>" >&2
 }
 
 need_cmd() {
@@ -13,167 +13,112 @@ need_cmd() {
 }
 
 sanitize() {
-  # docker volume/log path safe-ish
-  echo "$1" | tr '/:' '_' | tr -c 'a-zA-Z0-9_.-' '_'
-}
-
-linebuf() {
-  # stdbuf가 있으면 라인버퍼링 강제, 없으면 그대로 실행
-  if command -v stdbuf >/dev/null 2>&1; then
-    stdbuf -oL -eL "$@"
-  else
-    "$@"
-  fi
+  echo "$1" | tr '/:' '_'
 }
 
 ensure_gotestfmt() {
   if ! command -v gotestfmt >/dev/null 2>&1; then
-    need_cmd go
-    # gotestfmt 설치 후 PATH에 GOPATH/bin이 없을 수 있어 보정
-    export PATH="$(go env GOPATH)/bin:${PATH}"
-    go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
+    local gobin
+    gobin="$(go env GOBIN)"
+    if [[ -z "$gobin" ]]; then
+      gobin="$(go env GOPATH)/bin"
+    fi
+    export PATH="$gobin:$PATH"
+    GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
+      go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@v2.5.0
   fi
 }
 
-if [[ $# -ne 2 ]]; then
+if [[ $# -ne 1 ]]; then
   usage
-  exit 1
+  exit 2
 fi
 
-need_cmd docker
+platform="$1"
+case "$platform" in
+  linux/arm/v6) target_goarm=6; qemu_cpu=arm1176 ;;
+  linux/arm/v7) target_goarm=7; qemu_cpu=cortex-a7 ;;
+  *) usage; exit 2 ;;
+esac
+
+need_cmd go
 need_cmd timeout
-need_cmd awk
 need_cmd tee
+if command -v qemu-arm >/dev/null 2>&1; then
+  qemu_command=qemu-arm
+else
+  need_cmd qemu-arm-static
+  qemu_command=qemu-arm-static
+fi
 
-DOCKER_PLATFORM="$1"
-DOCKER_IMAGE="$2"
-# Include emulated builds in the timeout budget.
-QEMU_TIMEOUT="${QEMU_TIMEOUT:-30m}"
-
+# Install the formatter for the host before selecting the ARM32 target.
 ensure_gotestfmt
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_dir="$(cd -- "$script_dir/.." && pwd)"
+results_dir="${QEMU_RESULTS_DIR:-$script_dir}"
+mkdir -p "$results_dir"
+results_dir="$(cd -- "$results_dir" && pwd)"
+cd "$repo_dir"
 
-main() {
-  echo "Starting go-test with QEMU for ${DOCKER_PLATFORM} with ${DOCKER_IMAGE}"
+go_version="$(go env GOVERSION)"
+platform_label="$(sanitize "$platform")"
+QEMU_TIMEOUT="${QEMU_TIMEOUT:-30m}"
+export GOOS=linux GOARCH=arm GOARM="$target_goarm" CGO_ENABLED=0
+export QEMU_EXEC="$qemu_command -cpu $qemu_cpu"
 
-  DOCKER_PLATFORM_R="$(sanitize "$DOCKER_PLATFORM")"
-  DOCKER_IMAGE_R="$(sanitize "$DOCKER_IMAGE")"
-
-  cpu_cores="$(nproc)"
-  cpus=$(( (cpu_cores + 3) / 4 ))
-  (( cpus < 1 )) && cpus=1
-
-  # 컨테이너 go env는 테스트마다 다시 물을 필요가 없어 1회만 조회
-  CONTAINER_GOMODCACHE="$(docker run --rm --platform "$DOCKER_PLATFORM" "$DOCKER_IMAGE" go env GOMODCACHE)"
-  CONTAINER_GOCACHE="$(docker run --rm --platform "$DOCKER_PLATFORM" "$DOCKER_IMAGE" go env GOCACHE)"
-
-  echo "CONTAINER_GOMODCACHE: $CONTAINER_GOMODCACHE"
-  echo "CONTAINER_GOCACHE:    $CONTAINER_GOCACHE"
-
-  run_test "default" ""
-  run_test "noasm"   "--tags=noasm"
-}
+# Share the host GOCACHE/GOMODCACHE across both variants.
+printf 'Cross-compiling with %s for %s; executor: %s\n' "$go_version" "$platform" "$QEMU_EXEC"
 
 run_test() {
   local variant="$1"
-  local go_test_opts="$2"
-
-  echo "Running tests with ${DOCKER_PLATFORM} (opt: ${go_test_opts})"
-
-  local start_time start_time_human now
+  shift
+  local start_time start_time_human now raw_log out_log
   start_time="$(date +%s)"
-  start_time_human="$(date +"%Y-%m-%d %H:%M:%S")"
-  now="$(date +"%Y-%m-%d %H-%M-%S")"
+  start_time_human="$(date +'%Y-%m-%d %H:%M:%S')"
+  now="$(date +'%Y-%m-%d %H-%M-%S')"
+  mkdir -p "$results_dir/log/$platform_label/$go_version" "$results_dir/out"
+  raw_log="$results_dir/log/$platform_label/$go_version/$variant-$now.log"
+  out_log="$results_dir/out/$platform_label-$go_version-$variant.log"
 
-  local VOLUME_GOMODCACHE VOLUME_GOCACHE
-  VOLUME_GOMODCACHE="$(sanitize "${DOCKER_IMAGE}-${DOCKER_PLATFORM}-gomodcache")"
-  VOLUME_GOCACHE="$(sanitize "${DOCKER_IMAGE}-${DOCKER_PLATFORM}-${variant}-gocache")"
-
-  echo "VOLUME_GOMODCACHE: $VOLUME_GOMODCACHE"
-  echo "VOLUME_GOCACHE:    $VOLUME_GOCACHE"
-
-  docker volume create "$VOLUME_GOMODCACHE" >/dev/null
-  docker volume create "$VOLUME_GOCACHE" >/dev/null
-
-  mkdir -p "log/${DOCKER_PLATFORM_R}/${DOCKER_IMAGE_R}" "out" || true
-
-  local raw_log="log/${DOCKER_PLATFORM_R}/${DOCKER_IMAGE_R}/${variant}-${now}.log"
-  local out_log="out/${DOCKER_IMAGE_R}-${variant}.log"
-
-  # 컨테이너 내부에서 실행할 스크립트 (quoting 안정적)
   local inner_script
-  inner_script=$(
-    cat <<'EOS'
-git config --global --add safe.directory /src || true
-echo "===== GO BUILD ====="
-go build ${GO_TEST_OPTS} -v ./...
-echo "===== GO TEST ====="
-go test ${GO_TEST_OPTS} -json -timeout 30m ./...
+  inner_script=$(cat <<'EOS'
+set -euo pipefail
+raw_log="$1"
+shift
+printf '%s\n' '===== GO BUILD =====' | tee -a "$raw_log"
+go build -v "$@" ./... 2>&1 | tee -a "$raw_log"
+printf '%s\n' '===== GO TEST =====' | tee -a "$raw_log"
+go test "$@" -json -v -count=1 -timeout 30m -exec "$QEMU_EXEC" ./... 2>&1 | tee -a "$raw_log" | gotestfmt
 EOS
   )
 
-  # docker run을 배열로 만들어 eval 제거
-  local -a docker_cmd=(
-    docker run --rm
-    --platform "$DOCKER_PLATFORM"
-    --volume "$PWD/..:/src"
-    --volume "${VOLUME_GOMODCACHE}:${CONTAINER_GOMODCACHE}"
-    --volume "${VOLUME_GOCACHE}:${CONTAINER_GOCACHE}"
-    --cpus "$cpus"
-    --memory 2g
-    --env CGO_ENABLED=0
-    --env "GO_TEST_OPTS=${go_test_opts}"
-    --workdir /src
-    "$DOCKER_IMAGE"
-    /bin/sh -ceu "$inner_script"
-  )
-
-  echo "============================== Running Command =============================="
-  printf '%q ' timeout "$QEMU_TIMEOUT" "${docker_cmd[@]}"
-  echo
-  echo "============================================================================="
-
-  local docker_rc=0
-
-  # 파이프라인 실패해도 rc를 기록해야 하므로 set +e로 감싸기
+  local -a command=(timeout "$QEMU_TIMEOUT" bash -c "$inner_script" qemu-test "$raw_log" "$@")
+  local -a pipeline_status
+  local status
   set +e
-  timeout "$QEMU_TIMEOUT" "${docker_cmd[@]}" 2>&1 \
-    | linebuf tee >( (command -v ts >/dev/null 2>&1 && linebuf ts "%y-%m-%d %H:%M:%S" || cat) > "$raw_log" ) \
-    | linebuf awk '
-        /^===== GO TEST =====$/ { print; fflush(); found=1; next }
-        !found { print; fflush(); next }
-        { print > "/dev/fd/3"; fflush("/dev/fd/3") }
-      ' 3> >(
-        gotestfmt \
-          | sed -u 's/\x1b\[[0-9;]*m//g' \
-          | linebuf tee "$out_log"
-      )
-  docker_rc=${PIPESTATUS[0]}
+  "${command[@]}" 2>&1 | tee "$out_log"
+  pipeline_status=("${PIPESTATUS[@]}")
   set -e
-
-  # 프로세스 치환(ts/gotestfmt 파이프라인) flush/종료까지 기다림
-  wait || true
-
-  # 프롬프트가 같은 줄에 붙는 현상 방지
-  printf '\n'
-
-  if (( docker_rc != 0 )); then
-    echo "Error: Command failed for ${DOCKER_PLATFORM} with ${DOCKER_IMAGE}. Check logs:"
-    echo "  raw:  $raw_log"
-    echo "  out:  $out_log"
+  status="${pipeline_status[0]}"
+  if (( status == 0 )); then
+    status="${pipeline_status[1]}"
   fi
 
-  local end_time end_time_human elapsed elapsed_human
+  local end_time end_time_human elapsed elapsed_human cmd_str
   end_time="$(date +%s)"
-  end_time_human="$(date +"%Y-%m-%d %H:%M:%S")"
+  end_time_human="$(date +'%Y-%m-%d %H:%M:%S')"
   elapsed=$((end_time - start_time))
-  elapsed_human="$(date -u -d @"$elapsed" +"%H:%M:%S")"
-
-  # csv에 명령도 남기고 싶다면(콤마/개행 안전하게 하려면 quoting 권장)
-  local cmd_str
-  cmd_str="$(printf '%q ' timeout "$QEMU_TIMEOUT" "${docker_cmd[@]}")"
-
-  echo "${start_time_human},${end_time_human},${elapsed_human},${DOCKER_PLATFORM},${DOCKER_IMAGE},${variant},${docker_rc},${cmd_str}" >> qemu.csv
-  return "$docker_rc"
+  printf -v elapsed_human '%02d:%02d:%02d' "$((elapsed / 3600))" "$((elapsed / 60 % 60))" "$((elapsed % 60))"
+  printf -v cmd_str '%q ' "${command[@]}"
+  printf '%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    "$start_time_human" "$end_time_human" "$elapsed_human" "$platform" \
+    "$go_version" "$variant" "$status" "$cmd_str" >> "$results_dir/qemu.csv"
+  if (( status != 0 )); then
+    printf 'Error: %s (%s) failed with status %s. Logs: %s, %s\n' \
+      "$platform" "$variant" "$status" "$raw_log" "$out_log" >&2
+  fi
+  return "$status"
 }
 
-main
+run_test default
+run_test noasm -tags=noasm
